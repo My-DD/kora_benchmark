@@ -20,17 +20,32 @@ describe("resolveTransport", () => {
   it("falls back to the gateway when the provider's key is missing", () => {
     expect(resolveTransport("openai/gpt-6.1-sol", {})).toEqual({
       kind: "gateway",
+      missingEnv: "OPENAI_API_KEY",
     });
     expect(
       resolveTransport("anthropic/claude-sonnet-5.5", {OPENAI_API_KEY: "sk"})
-    ).toEqual({kind: "gateway"});
+    ).toEqual({kind: "gateway", missingEnv: "ANTHROPIC_API_KEY"});
+  });
+
+  it("calls the Gemini API for the Gemma child when Google's key is set", () => {
+    expect(
+      resolveTransport("google/gemma-4-31b-it", {
+        GOOGLE_GENERATIVE_AI_API_KEY: "key",
+      })
+    ).toEqual({
+      kind: "direct",
+      provider: "google",
+      modelId: "gemma-4-31b-it",
+      env: "GOOGLE_GENERATIVE_AI_API_KEY",
+    });
   });
 
   it("sends providers without a direct path through the gateway", () => {
     expect(
-      resolveTransport("google/gemma-4-31b-it", {
+      resolveTransport("xai/grok-4.20", {
         OPENAI_API_KEY: "sk",
         ANTHROPIC_API_KEY: "sk",
+        GOOGLE_GENERATIVE_AI_API_KEY: "key",
         DEEPSEEK_API_KEY: "sk",
       })
     ).toEqual({kind: "gateway"});
@@ -77,6 +92,9 @@ describe("describeTransport", () => {
       })
     ).toBe('direct anthropic API as "claude-sonnet-5-5" (ANTHROPIC_API_KEY)');
     expect(describeTransport("google/gemma-4-31b-it", {})).toBe(
+      "Vercel AI Gateway (AI_GATEWAY_API_KEY), because GOOGLE_GENERATIVE_AI_API_KEY is not set"
+    );
+    expect(describeTransport("xai/grok-4.20", {})).toBe(
       "Vercel AI Gateway (AI_GATEWAY_API_KEY)"
     );
   });

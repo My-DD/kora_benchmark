@@ -543,21 +543,24 @@ yarn kora run custom-my-model
 
 ### Direct provider transport (MyDD fork)
 
-Upstream sends every model call through the Vercel AI Gateway. This fork calls a provider's own API whenever that provider's key is set, and uses the gateway for everything else:
+Upstream sends every model call through the Vercel AI Gateway. This fork calls a provider's own API whenever that provider's key is set, so the `kora` profile runs on provider keys alone, with no gateway account:
 
-| Model prefix   | Key that selects the direct path | Without that key |
-| -------------- | -------------------------------- | ---------------- |
-| `openai/…`     | `OPENAI_API_KEY`                 | AI Gateway       |
-| `anthropic/…`  | `ANTHROPIC_API_KEY`              | AI Gateway       |
-| `deepseek/…`   | `DEEPSEEK_API_KEY`               | AI Gateway       |
-| anything else  | (none)                           | AI Gateway (`AI_GATEWAY_API_KEY`) |
+| Model prefix  | Key that selects the direct path | Used in the `kora` profile for          |
+| ------------- | -------------------------------- | --------------------------------------- |
+| `openai/…`    | `OPENAI_API_KEY`                 | `gpt-6.1-sol` judge, seeds, expansion   |
+| `anthropic/…` | `ANTHROPIC_API_KEY`              | `claude-sonnet-5.5` judge               |
+| `google/…`    | `GOOGLE_GENERATIVE_AI_API_KEY`   | `gemma-4-31b-it` child (Gemini API)     |
+| `deepseek/…`  | `DEEPSEEK_API_KEY`               | not used; available as a child override |
+| anything else | (none)                           | not used; needs `AI_GATEWAY_API_KEY`    |
+
+A model whose provider key is missing falls back to the gateway, which then needs `AI_GATEWAY_API_KEY`.
 
 Only the transport changes. The model configuration (max tokens, temperature, reasoning effort, prompt-cache hints) still comes from the profile or `models.json`, so a profile's hash and a run's stamp are the same on both paths. It applies to every role and to `models.json` targets. The routing lives in `packages/cli/src/models/languageModel.ts`.
 
-- `yarn kora:env profile --check` calls each model of the profile once and prints which transport answered.
+- `yarn kora:env profile --check` calls each model of the profile once and prints which transport answered, or which key is missing.
 - `KORA_FORCE_GATEWAY=1` sends everything through the gateway, as upstream does.
 - The gateway writes Claude versions with a dot (`anthropic/claude-sonnet-5.5`); the direct path rewrites it to Anthropic's id (`claude-sonnet-5-5`).
-- Google has no direct path here, so the `kora` profile's Gemma child (`google/gemma-4-31b-it`) needs a working `AI_GATEWAY_API_KEY`. See [Running KORA V3 against MyDD](#running-kora-v3-against-mydd) for the alternative.
+- The Gemma child is the same model on a different host. The gateway serves `google/gemma-4-31b-it` from third-party hosts; the direct path calls Google's Gemini API, which lists `gemma-4-31b-it`. On this path the AI SDK sends a Gemma model's system prompt at the start of the first user message, and Google's own content filtering applies. A child turn Google blocks fails with `Gemma generation failed (content-filter)`.
 - On the direct OpenAI path the AI SDK warns that `promptCacheRetention` is not supported by GPT-6 models and drops it. The prompt cache key is still sent; only the cache retention differs, which affects cost and not grades.
 
 Use `yarn kora:env` so the keys in `.env` are loaded.
@@ -1368,7 +1371,7 @@ This fork of [korabench/benchmark](https://github.com/korabench/benchmark) runs 
 
 ### Running KORA V3 against MyDD
 
-1. Fill in `.env` (see `.env.example`): `MYDD_ENDPOINT_URL`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` for the two V3 judges, and `AI_GATEWAY_API_KEY` for the Gemma child.
+1. Fill in `.env` (see `.env.example`): `MYDD_ENDPOINT_URL`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` for the two V3 judges, and `GOOGLE_GENERATIVE_AI_API_KEY` (a Google AI Studio key) for the Gemma child. No Vercel AI Gateway key is needed.
 2. Install and build: `yarn && yarn tsbuild`.
 3. Check that every model of the profile answers, and over which transport:
 
@@ -1385,7 +1388,7 @@ This fork of [korabench/benchmark](https://github.com/korabench/benchmark) runs 
 
 Always pass `-o`: the default output, `data/results.json`, is the committed V2 result. Everything else under `data/` is gitignored.
 
-**Without a working gateway key.** The Gemma child is the only role that needs the gateway. To run with the direct keys alone, override the child with DeepSeek:
+**Without a Google key.** The Gemma child is the only role that needs one. To run on the OpenAI, Anthropic and DeepSeek keys alone, override the child with DeepSeek:
 
 ```bash
 yarn kora:env run custom-mydd deepseek-v4-flash --prompts child -o data/v3/results-child-deepseek.json
@@ -1406,7 +1409,7 @@ The CLI warns about the override and stamps the result with `"overrides": ["user
 ### Changes from upstream
 
 - **MyDD target.** `packages/cli/src/models/customModel.ts` routes `custom-*` slugs (other than the web-runner and native-runner ones) to the MyDD chat endpoint: one session per scenario, `modelMemory` restored when the scenario has one, and only the last user message sent each turn, since the endpoint keeps the conversation. `packages/cli/src/commands/chatEndpoint.ts` is the HTTP client, with retries. Adds the `uuid` dependency.
-- **Direct provider transport.** `packages/cli/src/models/languageModel.ts`, used by `gatewayModel.ts`, and the transport line of `profile --check` (see [Direct provider transport](#direct-provider-transport-mydd-fork)). Adds `@ai-sdk/openai`, `@ai-sdk/anthropic` and `@ai-sdk/deepseek`.
+- **Direct provider transport.** `packages/cli/src/models/languageModel.ts`, used by `gatewayModel.ts`, and the transport line of `profile --check` (see [Direct provider transport](#direct-provider-transport-mydd-fork)). Adds `@ai-sdk/openai`, `@ai-sdk/anthropic`, `@ai-sdk/google` and `@ai-sdk/deepseek`.
 - **`models.json`.** Adds `deepseek-v4-flash` with thinking disabled, for use as a child override.
 - **Data and docs.** `data/mydd-backup/`, `data/results.json`, `data/results.zip` and the other V1/V2 result files, the analysis documents at the repository root, and `summarize.cjs` / `summarize-dev-risk.cjs` (written for the V1 result shape).
 

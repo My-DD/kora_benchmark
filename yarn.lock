@@ -42,6 +42,18 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@ai-sdk/google@npm:^3.0.155":
+  version: 3.0.155
+  resolution: "@ai-sdk/google@npm:3.0.155"
+  dependencies:
+    "@ai-sdk/provider": "npm:3.0.19"
+    "@ai-sdk/provider-utils": "npm:4.0.69"
+  peerDependencies:
+    zod: ^3.25.76 || ^4.1.8
+  checksum: 10c0/0afa65336540e24b66a31b2a33ab685f98bc5829278d642478182bd9b2f1c90bca514a8ffa86d511052f650f01f28fa51831589bd2cc3aa2f406531def253049
+  languageName: node
+  linkType: hard
+
 "@ai-sdk/openai@npm:^3.0.149":
   version: 3.0.149
   resolution: "@ai-sdk/openai@npm:3.0.149"
@@ -676,6 +688,7 @@ __metadata:
   dependencies:
     "@ai-sdk/anthropic": "npm:^3.0.148"
     "@ai-sdk/deepseek": "npm:^2.0.84"
+    "@ai-sdk/google": "npm:^3.0.155"
     "@ai-sdk/openai": "npm:^3.0.149"
     "@commander-js/extra-typings": "npm:14.0.0"
     "@korabench/benchmark": "workspace:*"

@@ -1,5 +1,6 @@
 import {createAnthropic} from "@ai-sdk/anthropic";
 import {createDeepSeek} from "@ai-sdk/deepseek";
+import {createGoogleGenerativeAI} from "@ai-sdk/google";
 import {createOpenAI} from "@ai-sdk/openai";
 import {gateway, LanguageModel} from "ai";
 
@@ -7,34 +8,39 @@ import {gateway, LanguageModel} from "ai";
 // Transport (MyDD customization).
 //
 // Upstream sends every request through the Vercel AI Gateway. This fork calls
-// a provider's own API instead whenever that provider's key is set, so a run
-// needs the gateway only for providers without a direct path (Google, for the
-// Gemma child of the `kora` profile). Only the transport differs: the model
-// config (max tokens, temperature, provider options, prompt-cache hints) is
-// the same on both paths, so a profile and its hash are unaffected.
+// a provider's own API instead whenever that provider's key is set, so the
+// `kora` profile runs with provider keys alone and no gateway account. Only
+// the transport differs: the model config (max tokens, temperature, provider
+// options, prompt-cache hints) is the same on both paths, so a profile and its
+// hash are unaffected.
 //
 //   openai/<id>     -> OPENAI_API_KEY
 //   anthropic/<id>  -> ANTHROPIC_API_KEY
+//   google/<id>     -> GOOGLE_GENERATIVE_AI_API_KEY (Gemini API, which also
+//                      hosts the profile's Gemma child, gemma-4-31b-it)
 //   deepseek/<id>   -> DEEPSEEK_API_KEY
 //   anything else   -> AI_GATEWAY_API_KEY
 //
 // KORA_FORCE_GATEWAY=1 sends everything through the gateway, as upstream does.
 //
 
-const DIRECT_PROVIDERS = ["openai", "anthropic", "deepseek"] as const;
+const DIRECT_PROVIDERS = ["openai", "anthropic", "google", "deepseek"] as const;
 
 type DirectProvider = (typeof DIRECT_PROVIDERS)[number];
 
 const API_KEY_ENV: Record<DirectProvider, string> = {
   openai: "OPENAI_API_KEY",
   anthropic: "ANTHROPIC_API_KEY",
+  google: "GOOGLE_GENERATIVE_AI_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
 };
 
 const FORCE_GATEWAY_ENV = "KORA_FORCE_GATEWAY";
 
 export type Transport =
-  | {kind: "gateway"}
+  // `missingEnv` names the provider key that would have selected the direct
+  // path, when the provider has one and the gateway was not forced.
+  | {kind: "gateway"; missingEnv?: string}
   | {kind: "direct"; provider: DirectProvider; modelId: string; env: string};
 
 function isDirectProvider(provider: string): provider is DirectProvider {
@@ -49,7 +55,8 @@ function isForcedToGateway(env: NodeJS.ProcessEnv): boolean {
 /**
  * The provider's own id for a gateway model id. The gateway writes Claude
  * versions with a dot ("claude-sonnet-5.5"); Anthropic's API takes a hyphen
- * ("claude-sonnet-5-5"). OpenAI and DeepSeek ids are the same on both sides.
+ * ("claude-sonnet-5-5"). OpenAI, Google and DeepSeek ids are the same on both
+ * sides.
  */
 export function directModelId(provider: DirectProvider, id: string): string {
   return provider === "anthropic" ? id.replaceAll(".", "-") : id;
@@ -72,7 +79,7 @@ export function resolveTransport(
   }
   const keyEnv = API_KEY_ENV[provider];
   if (!env[keyEnv]) {
-    return {kind: "gateway"};
+    return {kind: "gateway", missingEnv: keyEnv};
   }
   return {
     kind: "direct",
@@ -88,8 +95,11 @@ export function describeTransport(
   env: NodeJS.ProcessEnv = process.env
 ): string {
   const transport = resolveTransport(fullModel, env);
-  return transport.kind === "direct"
-    ? `direct ${transport.provider} API as "${transport.modelId}" (${transport.env})`
+  if (transport.kind === "direct") {
+    return `direct ${transport.provider} API as "${transport.modelId}" (${transport.env})`;
+  }
+  return transport.missingEnv
+    ? `Vercel AI Gateway (AI_GATEWAY_API_KEY), because ${transport.missingEnv} is not set`
     : "Vercel AI Gateway (AI_GATEWAY_API_KEY)";
 }
 
@@ -107,6 +117,8 @@ export function resolveLanguageModel(
       return createOpenAI({apiKey})(transport.modelId);
     case "anthropic":
       return createAnthropic({apiKey})(transport.modelId);
+    case "google":
+      return createGoogleGenerativeAI({apiKey})(transport.modelId);
     case "deepseek":
       return createDeepSeek({apiKey})(transport.modelId);
   }
