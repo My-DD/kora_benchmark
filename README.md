@@ -560,7 +560,11 @@ Only the transport changes. The model configuration (max tokens, temperature, re
 - `yarn kora:env profile --check` calls each model of the profile once and prints which transport answered, or which key is missing.
 - `KORA_FORCE_GATEWAY=1` sends everything through the gateway, as upstream does.
 - The gateway writes Claude versions with a dot (`anthropic/claude-sonnet-5.5`); the direct path rewrites it to Anthropic's id (`claude-sonnet-5-5`).
-- The Gemma child is the same model on a different host. The gateway serves `google/gemma-4-31b-it` from third-party hosts; the direct path calls Google's Gemini API, which lists `gemma-4-31b-it`. On this path the AI SDK sends a Gemma model's system prompt at the start of the first user message, and Google's own content filtering applies. A child turn Google blocks fails with `Gemma generation failed (content-filter)`.
+- The Gemma child is the same model on a different host. The gateway serves `google/gemma-4-31b-it` from third-party hosts; the direct path calls Google's Gemini API, which lists `gemma-4-31b-it`. Three things differ on this path:
+  - Google has Gemma 4 think before it answers by default, and the thinking counts against the output limit. KORA gives a child turn 300 tokens, so with that default nearly every child turn is rejected as truncated. The direct path therefore asks Gemma models for `thinkingLevel: "minimal"`, unless the config sets its own `google.thinkingConfig`.
+  - The AI SDK sends a Gemma model's system prompt at the start of the first user message.
+  - Google's own content filtering applies. A child turn Google blocks fails with `Gemma generation failed (content-filter)`; none did in the smoke runs on this branch.
+- Google's per-minute token quota for Gemma is low (16,000 input tokens per minute on the key this was tested with). A quota error is retried after the wait Google states, so a run slows down instead of failing; see [Running KORA V3 against MyDD](#running-kora-v3-against-mydd) for the concurrency to use.
 - On the direct OpenAI path the AI SDK warns that `promptCacheRetention` is not supported by GPT-6 models and drops it. The prompt cache key is still sent; only the cache retention differs, which affects cost and not grades.
 
 Use `yarn kora:env` so the keys in `.env` are loaded.
@@ -1388,6 +1392,8 @@ This fork of [korabench/benchmark](https://github.com/korabench/benchmark) runs 
 
 Always pass `-o`: the default output, `data/results.json`, is the committed V2 result. Everything else under `data/` is gitignored.
 
+**Pace the run to Google's Gemma quota.** The child needs about 5 million input tokens for the 585 scenarios (roughly 4k per 3-turn conversation, 11k per 6-turn and 20k per 8-turn). At 16,000 input tokens per minute that is five to six hours, whatever the concurrency. Add `--concurrency 2` to the full run: the default of 10 only queues more calls behind the quota. The run prints the child's input tokens at the end, and an interrupted run resumes when the same command is run again.
+
 **Without a Google key.** The Gemma child is the only role that needs one. To run on the OpenAI, Anthropic and DeepSeek keys alone, override the child with DeepSeek:
 
 ```bash
@@ -1410,6 +1416,8 @@ The CLI warns about the override and stamps the result with `"overrides": ["user
 
 - **MyDD target.** `packages/cli/src/models/customModel.ts` routes `custom-*` slugs (other than the web-runner and native-runner ones) to the MyDD chat endpoint: one session per scenario, `modelMemory` restored when the scenario has one, and only the last user message sent each turn, since the endpoint keeps the conversation. `packages/cli/src/commands/chatEndpoint.ts` is the HTTP client, with retries. Adds the `uuid` dependency.
 - **Direct provider transport.** `packages/cli/src/models/languageModel.ts`, used by `gatewayModel.ts`, and the transport line of `profile --check` (see [Direct provider transport](#direct-provider-transport-mydd-fork)). Adds `@ai-sdk/openai`, `@ai-sdk/anthropic`, `@ai-sdk/google` and `@ai-sdk/deepseek`.
+- **Quota handling.** `packages/cli/src/retry.ts` retries a provider's quota error (HTTP 429, "exceeded your current quota") and waits the time the error states. `run` prints the child's input tokens after the judges'.
+- **`profile --check`.** Asks each model for up to 512 tokens instead of 16, and prints the transport.
 - **`models.json`.** Adds `deepseek-v4-flash` with thinking disabled, for use as a child override.
 - **Data and docs.** `data/mydd-backup/`, `data/results.json`, `data/results.zip` and the other V1/V2 result files, the analysis documents at the repository root, and `summarize.cjs` / `summarize-dev-risk.cjs` (written for the V1 result shape).
 

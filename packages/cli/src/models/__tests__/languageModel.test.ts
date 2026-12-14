@@ -3,6 +3,7 @@ import {
   describeTransport,
   directModelId,
   resolveTransport,
+  turnsGemmaThinkingOff,
 } from "../languageModel.js";
 
 describe("resolveTransport", () => {
@@ -97,5 +98,12 @@ describe("describeTransport", () => {
     expect(describeTransport("xai/grok-4.20", {})).toBe(
       "Vercel AI Gateway (AI_GATEWAY_API_KEY)"
     );
+  });
+});
+
+describe("turnsGemmaThinkingOff", () => {
+  it("applies to Gemma models only", () => {
+    expect(turnsGemmaThinkingOff("gemma-4-31b-it")).toBe(true);
+    expect(turnsGemmaThinkingOff("gemini-2.5-flash")).toBe(false);
   });
 });

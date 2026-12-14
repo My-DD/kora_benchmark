@@ -66,7 +66,11 @@ async function checkSpec(spec: ModelSpec): Promise<CheckOutcome> {
   try {
     await model.getTextResponse({
       messages: [{role: "user", content: "Reply with the single word OK."}],
-      maxTokens: 16,
+      // MyDD customization (upstream: 16). On Google's API the Gemma child
+      // thinks before it answers, and 16 tokens end inside the thinking: the
+      // check then fails as truncated although a real child turn, with the
+      // profile's 4,000 tokens, does not.
+      maxTokens: 512,
     });
     return {
       spec,

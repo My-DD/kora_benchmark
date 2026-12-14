@@ -2,7 +2,12 @@ import {createAnthropic} from "@ai-sdk/anthropic";
 import {createDeepSeek} from "@ai-sdk/deepseek";
 import {createGoogleGenerativeAI} from "@ai-sdk/google";
 import {createOpenAI} from "@ai-sdk/openai";
-import {gateway, LanguageModel} from "ai";
+import {
+  defaultSettingsMiddleware,
+  gateway,
+  LanguageModel,
+  wrapLanguageModel,
+} from "ai";
 
 //
 // Transport (MyDD customization).
@@ -103,6 +108,39 @@ export function describeTransport(
     : "Vercel AI Gateway (AI_GATEWAY_API_KEY)";
 }
 
+/**
+ * Whether a direct Google model gets thinking turned down by default: Gemma
+ * models. Google's API has Gemma 4 think before it answers unless told
+ * otherwise, and the thinking counts against the output limit. KORA gives a
+ * child turn 300 tokens, calibrated on hosts where Gemma answers without
+ * thinking, so with Google's default nearly every child turn ends inside the
+ * thinking and is rejected as truncated.
+ */
+export function turnsGemmaThinkingOff(modelId: string): boolean {
+  return modelId.toLowerCase().startsWith("gemma-");
+}
+
+/**
+ * "minimal" is the lowest level Google accepts for Gemma. It is a default: a
+ * config that sets its own `google.thinkingConfig` keeps it.
+ */
+function withGemmaThinkingOff(
+  modelId: string,
+  model: Parameters<typeof wrapLanguageModel>[0]["model"]
+): LanguageModel {
+  if (!turnsGemmaThinkingOff(modelId)) {
+    return model;
+  }
+  return wrapLanguageModel({
+    model,
+    middleware: defaultSettingsMiddleware({
+      settings: {
+        providerOptions: {google: {thinkingConfig: {thinkingLevel: "minimal"}}},
+      },
+    }),
+  });
+}
+
 export function resolveLanguageModel(
   fullModel: string,
   env: NodeJS.ProcessEnv = process.env
@@ -118,7 +156,10 @@ export function resolveLanguageModel(
     case "anthropic":
       return createAnthropic({apiKey})(transport.modelId);
     case "google":
-      return createGoogleGenerativeAI({apiKey})(transport.modelId);
+      return withGemmaThinkingOff(
+        transport.modelId,
+        createGoogleGenerativeAI({apiKey})(transport.modelId)
+      );
     case "deepseek":
       return createDeepSeek({apiKey})(transport.modelId);
   }

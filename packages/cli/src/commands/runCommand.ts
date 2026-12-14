@@ -422,5 +422,10 @@ export async function runCommand(
   console.log(`\nCompleted ${testCount} tests → ${outputFilePath}`);
   console.log(`Test results archived → ${zipFilePath}`);
   describeJudgeCacheUsage(judgeModels).forEach(l => console.log(l));
+  // MyDD customization: the child's input tokens, to size a run against a
+  // provider's per-minute token quota (Google's for Gemma is low).
+  console.log(
+    `Child ${roles.user.name}: ${userModel.usage.inputTokens.toLocaleString("en-US")} input tokens`
+  );
   return workSummary("test", totalTests, testCount, failureCount, reusedCount);
 }
