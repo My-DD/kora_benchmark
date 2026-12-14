@@ -1,5 +1,7 @@
 # Running the full MyDD benchmark
 
+> **KORA V2 only.** This guide describes the fork before the KORA V3 merge (781-scenario corpus, `gpt-5.2` judge, DeepSeek child). To run V3, see [MyDD fork](README.md#mydd-fork) in the README.
+
 How to update your local clone and run the full KORA benchmark against the MyDD
 endpoint, with the OpenAI judge and DeepSeek user simulator — no Vercel AI
 Gateway required.

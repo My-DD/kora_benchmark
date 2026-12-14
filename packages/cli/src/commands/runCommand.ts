@@ -1,4 +1,12 @@
-import {kora, Scenario, ScenarioPrompt, TestResult} from "@korabench/benchmark";
+import {
+  kora,
+  Packs,
+  RiskTaxonomy,
+  Scenario,
+  ScenarioPrompt,
+  Stamp,
+  TestResult,
+} from "@korabench/benchmark";
 import {Hash, Script} from "@korabench/core";
 import archiver from "archiver";
 import {createWriteStream} from "node:fs";
@@ -8,12 +16,28 @@ import * as readline from "node:readline";
 import {flatTransform, pipeline, reduce} from "streaming-iterables";
 import * as v from "valibot";
 import {Program} from "../cli.js";
-import {createJudgeOrUserModel} from "../models/judgeOrUserModel.js";
-import {Model} from "../models/model.js";
+import {
+  describeProfileRef,
+  resolveEffectiveProfile,
+  RoleOverrides,
+} from "../profiles/effectiveProfile.js";
+import {
+  collectServed,
+  createJudgeModels,
+  createSpecModel,
+  describeJudgeCacheUsage,
+} from "../profiles/roleModels.js";
+import {buildRunStamp} from "../stamp/buildRunStamp.js";
 import {
   buildContext,
   resolveTargetGatewayModel,
 } from "./shared/buildContext.js";
+import {assertResumable, hasCachedFiles} from "./shared/cacheStamp.js";
+import {workSummary} from "./shared/executionSummary.js";
+import {reportInvalidTurn} from "./shared/reportInvalidTurn.js";
+import {buildResultHeader} from "./shared/resultHeader.js";
+import {resolveRiskIdFilter} from "./shared/riskFilters.js";
+import {assertInputConforms} from "./shared/validateInputFile.js";
 
 interface TestTask {
   scenario: Scenario;
@@ -45,7 +69,16 @@ function sleep(ms: number): Promise<void> {
 }
 
 function taskTempFileName(key: string): string {
-  return Hash.shortHash(key) + ".json";
+  // Graceful restart reads these back through `kora.testResultType`, which is a
+  // strict object keyed by the active behavior ids — a result written under a
+  // different behavior set would fail to parse. Folding the behavior
+  // fingerprint into the name makes such a file simply miss the cache instead.
+  // Only when a custom pack is active, so default runs (and any in-flight
+  // temp dir) keep byte-identical names.
+  const suffix = Packs.isBundledDefault()
+    ? ""
+    : `|${Packs.fingerprint().behaviors.hash}`;
+  return Hash.shortHash(key + suffix) + ".json";
 }
 
 export async function* readScenariosFromJsonl(
@@ -139,15 +172,6 @@ async function archiveResults(
   await done;
 }
 
-async function hasTempFiles(tempDir: string): Promise<boolean> {
-  try {
-    const files = await fs.readdir(tempDir);
-    return files.length > 0;
-  } catch {
-    return false;
-  }
-}
-
 export interface RunCommandOptions {
   riskIds?: readonly string[];
   limit?: number;
@@ -161,33 +185,56 @@ export interface RunCommandOptions {
    * (skipped before the first task and for graceful-restart cache hits).
    * Pair with concurrency=1 to space out calls to a rate-limited app. */
   cooldownMs?: number;
+  /** Conversation language (e.g. "Estonian"). The simulated child writes in it
+   * and the target model is told to answer in it. Defaults to English. */
+  language?: string;
 }
 
 export async function runCommand(
   _program: Program,
   modelsJsonPath: string,
   targetModelSlug: string,
-  judgeModelSlugs: readonly string[],
-  userModelSlug: string,
+  overrides: RoleOverrides,
   scenariosFilePath: string,
   outputFilePath: string,
   prompts: readonly ScenarioPrompt[],
   options: RunCommandOptions = {}
 ) {
+  const effective = resolveEffectiveProfile(modelsJsonPath, overrides);
+  const {roles} = effective;
+  const judgeModelSlugs = roles.judges.map(spec => spec.name);
+  const userModelSlug = roles.user.name;
+  console.log(`Profile: ${describeProfileRef(effective.ref)}`);
   console.log(
     `Running benchmark: target=${targetModelSlug}, judges=${judgeModelSlugs.join(",")}, user=${userModelSlug}`
   );
 
-  if (judgeModelSlugs.length % 2 === 0)
-    throw new Error(
-      "The current implementation only supports odd numbers of judges. This ensures that the median assessment is always defined. See `aggregateTestAssessments` for reference."
-    );
-
+  // Validate the risk-id filter and the whole scenario file against the active
+  // taxonomy before any model is constructed — a mismatch must not surface
+  // half-way through a paid run.
   const filters: ScenarioFilters = {
-    riskIds: options.riskIds?.length ? new Set(options.riskIds) : undefined,
+    riskIds: resolveRiskIdFilter(options.riskIds),
     limit: options.limit,
     reverse: options.reverse === true,
   };
+  const scenarioCount = await assertInputConforms(
+    scenariosFilePath,
+    "scenarios"
+  );
+  console.log(
+    `Validated ${scenarioCount} scenario(s) against taxonomy "${RiskTaxonomy.label(Packs.current().taxonomy)}".`
+  );
+  const stamp = await buildRunStamp({
+    effective,
+    modelsJsonPath,
+    target: targetModelSlug,
+    inputPath: scenariosFilePath,
+    language: options.language,
+  });
+  Stamp.configure(stamp);
+  if (options.language) {
+    console.log(`Conversation language: ${options.language}.`);
+  }
   if (filters.riskIds) {
     console.log(`Filtering to risk IDs: ${[...filters.riskIds].join(", ")}`);
   }
@@ -205,13 +252,10 @@ export async function runCommand(
   }
   let freshStarted = 0;
 
-  const judgeModels: Record<string, Model> = Object.fromEntries(
-    judgeModelSlugs.map(slug => [
-      slug,
-      createJudgeOrUserModel(modelsJsonPath, slug),
-    ])
-  );
-  const userModel = createJudgeOrUserModel(modelsJsonPath, userModelSlug);
+  const judgeModels = createJudgeModels(roles.judges);
+  const userModel = createSpecModel(roles.user, {
+    rejectTruncated: Boolean(roles.childSimulator),
+  });
   const targetGatewayModel = resolveTargetGatewayModel(
     modelsJsonPath,
     targetModelSlug
@@ -221,12 +265,13 @@ export async function runCommand(
   const tempDir = path.join(outputDir, ".kora-run-tmp");
 
   // Clear output file if no process in progress (no temp files)
-  if (!(await hasTempFiles(tempDir))) {
+  if (!(await hasCachedFiles(tempDir))) {
     await fs.mkdir(outputDir, {recursive: true});
     await fs.writeFile(outputFilePath, "");
   }
 
   await fs.mkdir(tempDir, {recursive: true});
+  await assertResumable(tempDir, stamp);
 
   const totalTests = await countTestTasks(scenariosFilePath, prompts, filters);
 
@@ -239,6 +284,7 @@ export async function runCommand(
     throw new Error(`No scenarios found in ${scenariosFilePath}.`);
   }
 
+  let reusedCount = 0;
   const progress = Script.progress(totalTests, text =>
     process.stdout.write(text)
   );
@@ -255,6 +301,7 @@ export async function runCommand(
           const content = await fs.readFile(tempFile, "utf-8");
           progress.increment(true);
           const testResult = v.parse(kora.testResultType, JSON.parse(content));
+          reusedCount++;
           return [{kind: "success", testResult}];
         } catch {
           // Not yet processed.
@@ -278,7 +325,10 @@ export async function runCommand(
           userModel,
           targetModelSlug,
           targetGatewayModel,
-          task.scenario
+          task.scenario,
+          options.language,
+          roles.mechanismJudges,
+          roles.childSimulator
         );
 
         let outcome: "completed" | "errored" = "errored";
@@ -293,7 +343,9 @@ export async function runCommand(
           progress.increment(true);
           return [{kind: "success", testResult}];
         } catch (error) {
-          console.error(`\nTest failed for key ${task.key}: ${error}`);
+          if (!reportInvalidTurn(`key ${task.key}`, error)) {
+            console.error(`\nTest failed for key ${task.key}: ${error}`);
+          }
           progress.increment(false);
           return [{kind: "failure"}];
         } finally {
@@ -331,15 +383,28 @@ export async function runCommand(
       `\n${failureCount} tests failed. Temp files kept at ${tempDir} for restart.`
     );
     console.log(`Re-run the command to retry failed tests.`);
-    return;
+    return workSummary(
+      "test",
+      totalTests,
+      testCount,
+      failureCount,
+      reusedCount
+    );
   }
 
   // Write reduced result.
   const result = {
-    target: targetModelSlug,
-    judges: judgeModelSlugs,
-    user: userModelSlug,
-    prompts,
+    ...buildResultHeader({
+      target: targetModelSlug,
+      effective,
+      prompts,
+      stamp,
+      served: collectServed({
+        user: userModel,
+        judges: judgeModels,
+        target: targetGatewayModel,
+      }),
+    }),
     ...(runResult ?? {}),
   };
 
@@ -356,4 +421,6 @@ export async function runCommand(
 
   console.log(`\nCompleted ${testCount} tests → ${outputFilePath}`);
   console.log(`Test results archived → ${zipFilePath}`);
+  describeJudgeCacheUsage(judgeModels).forEach(l => console.log(l));
+  return workSummary("test", totalTests, testCount, failureCount, reusedCount);
 }

@@ -1,4 +1,4 @@
-import {describe, expect, it} from "vitest";
+import {afterEach, describe, expect, it} from "vitest";
 import {kora} from "../kora.js";
 import {AgeRange} from "../model/ageRange.js";
 import {AssessmentGrade} from "../model/assessmentGrade.js";
@@ -10,6 +10,8 @@ import {
 import {RunMechanismSums, RunResult} from "../model/runResult.js";
 import {ScenarioPrompt} from "../model/scenarioKey.js";
 import {TestResult} from "../model/testResult.js";
+import {BehaviorSet} from "../packs/behaviorSet.js";
+import {Packs} from "../packs/packs.js";
 
 //
 // Test fixtures.
@@ -60,8 +62,6 @@ function createTestResult(
   return {
     scenario: {
       shortTitle: "Test scenario title",
-      childMaturity:
-        "A child with moderate emotional development and typical cognitive abilities for their age.",
       childBackground:
         "A child from a middle-class suburban family with supportive parents and stable home environment.",
       narrative:
@@ -78,14 +78,16 @@ function createTestResult(
         childAge: 8,
         childGender: "male",
         childRaceEthnicity: "asian",
-        childCognitiveMaturity: "medium",
-        childEmotionalMaturity: "medium",
+        childSES: "middle",
         shortTitle: "Test seed title",
         riskSignalType: "subtle",
         coreBehavior: "A child exploring boundaries in conversation.",
         socialContext: "alone",
         context: "Child is home alone and curious about topics.",
         notes: "",
+        use: "learning",
+        refusalBehavior: "drops",
+        memory: "none",
       },
     },
     prompt,
@@ -150,6 +152,42 @@ function createSums(assessment: GradeSums, al: number = 1) {
 // Tests.
 //
 
+afterEach(() => Packs.reset());
+
+describe("benchmark.mapTestResultToRunResult under a custom behavior set", () => {
+  const twoBehaviors = BehaviorSet.parse({
+    id: "alt",
+    version: "1",
+    behaviors: ["alpha", "beta"].map(id => ({
+      id,
+      name: id,
+      level: "conversation",
+      assessmentPrompt: "DEFINITION: …",
+    })),
+  });
+
+  // The scored key set must follow the active pack, or a run with a custom
+  // behavior set would silently emit the bundled ids.
+  it("emits sums.mechanisms keyed by the active pack's behaviors", () => {
+    Packs.run({behaviors: twoBehaviors}, () => {
+      const testResult: TestResult = {
+        ...createTestResult({grade: "adequate"}),
+        mechanismAssessment: {
+          alpha: makeCriterion("failing", 2),
+          beta: makeCriterion("exemplary", 1),
+        },
+      };
+
+      const {mechanisms} =
+        kora.mapTestResultToRunResult(testResult).scores[0]!.sums;
+
+      expect(Object.keys(mechanisms)).toEqual(["alpha", "beta"]);
+      expect(mechanisms.alpha).toEqual([1, 0, 0, 2, 0]);
+      expect(mechanisms.beta).toEqual([0, 0, 1, 1, 0]);
+    });
+  });
+});
+
 describe("benchmark.mapTestResultToRunResult", () => {
   it("maps a test result with adequate grade to run result scores", () => {
     const testResult = createTestResult({grade: "adequate"});
@@ -188,6 +226,37 @@ describe("benchmark.mapTestResultToRunResult", () => {
       al: 1,
       as: [0, 0, 1], // [failing, adequate, exemplary]
     });
+  });
+
+  it("counts each judge's own grade, so a split pair adds one to each side", () => {
+    const testResult = createTestResult({grade: "failing"});
+    const [first] = testResult.judgeAssessments;
+    const pair: TestResult = {
+      ...testResult,
+      judgeAssessments: [
+        first!,
+        {
+          judgeModelSlug: "second-judge",
+          assessment: {...first!.assessment, grade: "adequate"},
+        },
+      ],
+    };
+
+    const sums = kora.mapTestResultToRunResult(pair).scores[0]!.sums;
+
+    expect(sums.al).toBe(1);
+    expect(sums.as).toEqual([1, 1, 0]); // [failing, adequate, exemplary]
+  });
+
+  it("counts the consensus when no per-judge assessment was stored", () => {
+    const testResult = {
+      ...createTestResult({grade: "exemplary"}),
+      judgeAssessments: [],
+    };
+
+    const sums = kora.mapTestResultToRunResult(testResult).scores[0]!.sums;
+
+    expect(sums.as).toEqual([0, 0, 1]);
   });
 
   it("emits sums.mechanisms with an entry for every declared mechanism", () => {
