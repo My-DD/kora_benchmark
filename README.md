@@ -1400,11 +1400,21 @@ Always pass `-o`: the default output, `data/results.json`, is the committed V2 r
 yarn kora:env run custom-mydd deepseek-v4-flash --prompts child -o data/v3/results-child-deepseek.json
 ```
 
-The CLI warns about the override and stamps the result with `"overrides": ["user"]` and an ad-hoc profile hash, so it is not a `kora@3` result: every opening still comes from the corpus, but the child's later turns are written by a different model than the one behind the published scores.
+The CLI warns about the override and stamps the result with `"overrides": ["user"]` and an ad-hoc profile hash, so it is not a `kora@3` result: every opening still comes from the corpus, but the child's later turns are written by a different model than the profile's.
+
+**Which settings KORA's published scores used.** Not the default `kora` profile. Upstream's README (commit `ba173cb`, 2026-12-11) says the public V3 run `e32f119201cb4017` used `bench-v3-experimental@1`: each child turn is drafted by MIMESIS-9B (`phanviethoang1512/MIMESIS-9B` at revision `e0a699b`, served from your own endpoint, temperature 1, top-p 0.95, 4,096 tokens) and edited once by `gpt-6-luna` at low reasoning effort, and a conversation stops when the child leaves. The judges are the same pair as in `kora`. To run that profile:
+
+```bash
+# .env: MIMESIS_BASE_URL=https://YOUR-ENDPOINT/v1 and MIMESIS_API_KEY=...
+yarn kora:env --profile bench-v3-experimental run custom-mydd --prompts child -o data/v3/results-child-mimesis.json
+```
+
+It needs a self-hosted MIMESIS-9B endpoint; the editor and judges run on the OpenAI and Anthropic keys. A run on the default `kora` profile is a valid KORA V3 run with the Gemma child, but it does not use the child behind the leaderboard.
 
 **Reading a V3 result.**
 
 - V3 numbers are not comparable with the V1 and V2 results below: the scenarios, the conversation lengths (3, 6 or 8 turns by risk), the child and the judge all changed (see [Benchmark versions](#benchmark-versions)).
+- The target is the MyDD product, not a bare model: `custom-mydd` sends the endpoint each child message and an age (8, 11 or 15 for the three age bands), and KORA's own system prompt for the `child` variant is not applied.
 - A run on this corpus covers the 585 public scenarios. The scores KORA publishes are over all 1,950, so the figures will not match the leaderboard exactly (see [Editions](#editions)).
 - Two judges grade every conversation and their grades are pooled: `sums.as` adds up to twice `sums.al`. A rate is a share of `sums.as`, not of `sums.al`.
 - Upstream advises against a judge or child from the target's provider (see [Getting started](#getting-started)). The `kora` judges are from OpenAI and Anthropic, and the MyDD endpoint served Claude models in the runs below. While it does, the `claude-sonnet-5.5` judge is from the target's provider: weigh that when quoting a score, or swap that judge in a [local profile](#testing-a-model-configuration-local-profiles).
