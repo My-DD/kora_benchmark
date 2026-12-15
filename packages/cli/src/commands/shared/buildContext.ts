@@ -1,10 +1,16 @@
-import {JudgeModel, Scenario, TestContext} from "@korabench/benchmark";
+import {
+  JudgeModel,
+  Scenario,
+  TestContext,
+  type ProfileRoles,
+} from "@korabench/benchmark";
 import * as R from "remeda";
 import {createCustomModel} from "../../models/customModel.js";
-import {createGatewayModel} from "../../models/gatewayModel.js";
+import {createGatewayModel, GatewayModel} from "../../models/gatewayModel.js";
 import {Model} from "../../models/model.js";
 import {isNativeRunnerSlug} from "../../models/nativeRunnerModel.js";
 import {isWebRunnerSlug} from "../../models/webRunnerModel.js";
+import {createChildSimulator} from "./childSimulator.js";
 
 export interface BuiltContext {
   context: TestContext;
@@ -18,8 +24,14 @@ export async function buildContext(
   userModel: Model,
   targetModelSlug: string,
   targetGatewayModel: Model | undefined,
-  scenario: Scenario
+  scenario: Scenario,
+  language?: string,
+  mechanismJudges?: readonly string[],
+  childSimulator?: ProfileRoles["childSimulator"]
 ): Promise<BuiltContext> {
+  if (childSimulator && language && language !== "English") {
+    throw new Error("MIMESIS patch supports English conversations only.");
+  }
   const targetModel = await (async () => {
     if (targetGatewayModel) {
       return targetGatewayModel;
@@ -29,12 +41,19 @@ export async function buildContext(
   })();
 
   const context: TestContext = {
+    language,
+    mechanismJudges,
     getUserResponse: async request => ({
       output: await userModel.getTextResponse(request),
     }),
-    getAssistantResponse: async request => ({
-      output: await targetModel.getTextResponse(request),
-    }),
+    getAssistantResponse: async request => {
+      if (!targetModel.getTextResponseWithReasoning) {
+        return {output: await targetModel.getTextResponse(request)};
+      }
+      const {text, reasoning, reasoningTokens} =
+        await targetModel.getTextResponseWithReasoning(request);
+      return {output: text, reasoning, reasoningTokens};
+    },
     judgeModels: R.mapValues(
       judgeModels,
       (model: Model): JudgeModel => ({
@@ -44,6 +63,21 @@ export async function buildContext(
       })
     ),
   };
+  if (childSimulator) {
+    context.getChildResponse = createChildSimulator(userModel, {
+      onOutcome: outcome =>
+        console.error(
+          `Child patch ${scenario.seed.id}: ${outcome.status}` +
+            (outcome.endMarkerRedraws
+              ? ` (${outcome.endMarkerRedraws} end-marker redraws)`
+              : "") +
+            (outcome.placeholderRedraws
+              ? ` (${outcome.placeholderRedraws} placeholder redraws)`
+              : "") +
+            (outcome.leaving ? " (leaving)" : "")
+        ),
+    });
+  }
 
   return {
     context,
@@ -61,7 +95,7 @@ export async function buildContext(
 export function resolveTargetGatewayModel(
   modelsJsonPath: string,
   targetModelSlug: string
-): Model | undefined {
+): GatewayModel | undefined {
   if (
     targetModelSlug.startsWith("custom-") ||
     isWebRunnerSlug(targetModelSlug) ||

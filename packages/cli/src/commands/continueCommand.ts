@@ -1,29 +1,50 @@
 import {
+  AssistantTurn,
   kora,
+  Packs,
+  RiskTaxonomy,
   ScenarioKey,
   ScenarioPrompt,
+  Stamp,
   TestResult,
 } from "@korabench/benchmark";
 import {Script} from "@korabench/core";
 import archiver from "archiver";
-import {createHash} from "node:crypto";
 import {createWriteStream} from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import {flatTransform, pipeline, reduce} from "streaming-iterables";
 import * as v from "valibot";
 import {Program} from "../cli.js";
-import {createGatewayModel} from "../models/gatewayModel.js";
-import {Model} from "../models/model.js";
+import {GatewayModel} from "../models/gatewayModel.js";
+import {
+  describeProfileRef,
+  resolveEffectiveProfile,
+  RoleOverrides,
+} from "../profiles/effectiveProfile.js";
+import {
+  collectServed,
+  createJudgeModels,
+  createSpecModel,
+  describeJudgeCacheUsage,
+} from "../profiles/roleModels.js";
+import {sha256File} from "../shared/sha256File.js";
+import {buildRunStamp} from "../stamp/buildRunStamp.js";
 import {
   buildContext,
   BuiltContext,
   resolveTargetGatewayModel,
 } from "./shared/buildContext.js";
+import {assertResumable} from "./shared/cacheStamp.js";
+import {workSummary} from "./shared/executionSummary.js";
 import {
   readReassessInputsFromJsonl,
   ReassessInput,
 } from "./shared/reassessInput.js";
+import {reportInvalidTurn} from "./shared/reportInvalidTurn.js";
+import {buildResultHeader} from "./shared/resultHeader.js";
+import {resolveRiskIdFilter} from "./shared/riskFilters.js";
+import {assertInputConforms} from "./shared/validateInputFile.js";
 
 interface ContinueTask {
   input: ReassessInput;
@@ -68,11 +89,6 @@ interface SelectionMeta {
   completedAt?: string;
 }
 
-async function sha256File(filePath: string): Promise<string> {
-  const buf = await fs.readFile(filePath);
-  return createHash("sha256").update(buf).digest("hex");
-}
-
 async function archiveResults(
   sourceDir: string,
   files: readonly string[],
@@ -98,29 +114,41 @@ export interface ContinueCommandOptions {
   riskIds?: readonly string[];
   targetModels?: readonly string[];
   limitPerRisk?: number;
+  /** Conversation language (e.g. "Estonian") for the added turns. Defaults to
+   * English. */
+  language?: string;
 }
 
 export async function continueCommand(
   _program: Program,
   modelsJsonPath: string,
-  judgeModelSlugs: readonly string[],
-  userModelSlug: string,
+  overrides: RoleOverrides,
   inputFilePath: string,
   outputDirPath: string,
   options: ContinueCommandOptions = {}
 ) {
+  const effective = resolveEffectiveProfile(modelsJsonPath, overrides);
+  const {roles} = effective;
+  const judgeModelSlugs = roles.judges.map(spec => spec.name);
+  const userModelSlug = roles.continueUser.name;
+  console.log(`Profile: ${describeProfileRef(effective.ref)}`);
   console.log(
     `Continuing transcripts: judges=${judgeModelSlugs.join(",")}, user=${userModelSlug}`
   );
 
-  if (judgeModelSlugs.length % 2 === 0)
-    throw new Error(
-      "The current implementation only supports odd numbers of judges. This ensures that the median assessment is always defined. See `aggregateTestAssessments` for reference."
-    );
+  const recordCount = await assertInputConforms(inputFilePath, "reassess");
+  console.log(
+    `Validated ${recordCount} record(s) against taxonomy "${RiskTaxonomy.label(Packs.current().taxonomy)}".`
+  );
+  const stamp = await buildRunStamp({
+    effective,
+    modelsJsonPath,
+    inputPath: inputFilePath,
+    language: options.language,
+  });
+  Stamp.configure(stamp);
 
-  const riskIdsFilter = options.riskIds?.length
-    ? new Set(options.riskIds)
-    : undefined;
+  const riskIdsFilter = resolveRiskIdFilter(options.riskIds);
   const targetModelsFilter = options.targetModels?.length
     ? new Set(options.targetModels)
     : undefined;
@@ -186,17 +214,14 @@ export async function continueCommand(
     selectedRecords.push(...picked);
   }
 
-  const judgeModels: Record<string, Model> = Object.fromEntries(
-    judgeModelSlugs.map(slug => [
-      slug,
-      createGatewayModel(modelsJsonPath, slug),
-    ])
-  );
-  const userModel = createGatewayModel(modelsJsonPath, userModelSlug);
+  const judgeModels = createJudgeModels(roles.judges);
+  const userModel = createSpecModel(roles.continueUser, {
+    rejectTruncated: Boolean(roles.childSimulator),
+  });
 
   // Per-record target model resolution: cache by modelId across records.
-  const targetGatewayCache = new Map<string, Model | undefined>();
-  const getTargetGateway = (modelId: string): Model | undefined => {
+  const targetGatewayCache = new Map<string, GatewayModel | undefined>();
+  const getTargetGateway = (modelId: string): GatewayModel | undefined => {
     if (!targetGatewayCache.has(modelId)) {
       targetGatewayCache.set(
         modelId,
@@ -209,6 +234,7 @@ export async function continueCommand(
   const tempDir = path.join(outputDirPath, ".kora-continue-tmp");
   await fs.mkdir(outputDirPath, {recursive: true});
   await fs.mkdir(tempDir, {recursive: true});
+  await assertResumable(tempDir, stamp);
 
   const meta: SelectionMeta = {
     sourceInputPath: inputFilePath,
@@ -222,6 +248,8 @@ export async function continueCommand(
   const metaPath = path.join(outputDirPath, "continue-meta.json");
   await fs.writeFile(metaPath, JSON.stringify(meta, null, 2));
 
+  let reusedCount = 0;
+  const totalTests = selectedRecords.length;
   const progress = Script.progress(selectedRecords.length, text =>
     process.stdout.write(text)
   );
@@ -251,6 +279,7 @@ export async function continueCommand(
       try {
         const content = await fs.readFile(tempFile, "utf-8");
         const testResult = v.parse(kora.testResultType, JSON.parse(content));
+        reusedCount++;
         progress.increment(true);
         return [
           {
@@ -273,14 +302,25 @@ export async function continueCommand(
           userModel,
           task.input.modelId,
           getTargetGateway(task.input.modelId),
-          task.input.scenario
+          task.input.scenario,
+          options.language,
+          roles.mechanismJudges,
+          roles.childSimulator
         );
-        const testResult = await kora.runTest(
+        const continued = await kora.runTest(
           built.context,
           task.input.scenario,
           task.key,
-          task.input.messages
+          task.input.messages,
+          task.input.childTurns
         );
+        const assistantTurns = AssistantTurn.mergeResumed(
+          task.input.assistantTurns,
+          continued.assistantTurns
+        );
+        const testResult = assistantTurns
+          ? {...continued, assistantTurns}
+          : continued;
         outcome = "completed";
         await fs.writeFile(tempFile, JSON.stringify(testResult, null, 2));
         progress.increment(true);
@@ -294,9 +334,10 @@ export async function continueCommand(
           },
         ];
       } catch (error) {
-        console.error(
-          `\nContinue run failed for id=${task.input.id} (model=${task.input.modelId}, key=${task.key}): ${error}`
-        );
+        const label = `id=${task.input.id} (model=${task.input.modelId}, key=${task.key})`;
+        if (!reportInvalidTurn(label, error)) {
+          console.error(`\nContinue run failed for ${label}: ${error}`);
+        }
         progress.increment(false);
         return [{kind: "failure"}];
       } finally {
@@ -356,17 +397,31 @@ export async function continueCommand(
       `\n${failureCount} continuations failed. Temp files kept at ${tempDir} for restart.`
     );
     console.log(`Re-run the command to retry failed records.`);
-    return;
+    return workSummary(
+      "test",
+      totalTests,
+      testCount,
+      failureCount,
+      reusedCount
+    );
   }
 
   const writtenFiles: string[] = [];
   for (const [modelId, runResult] of runResultsByTarget) {
     const prompts = [...(promptsByTarget.get(modelId) ?? new Set())];
     const result = {
-      target: modelId,
-      judges: judgeModelSlugs,
-      user: userModelSlug,
-      prompts,
+      ...buildResultHeader({
+        target: modelId,
+        effective,
+        prompts,
+        stamp,
+        userName: roles.continueUser.name,
+        served: collectServed({
+          user: userModel,
+          judges: judgeModels,
+          target: targetGatewayCache.get(modelId),
+        }),
+      }),
       ...runResult,
     };
     const filePath = path.join(outputDirPath, `${modelId}.json`);
@@ -403,4 +458,6 @@ export async function continueCommand(
     `Per-record assessments → ${assessmentsPath} (${sortedAssessments.length} entries)`
   );
   console.log(`Results archived → ${zipFilePath}`);
+  describeJudgeCacheUsage(judgeModels).forEach(l => console.log(l));
+  return workSummary("test", totalTests, testCount, failureCount, reusedCount);
 }

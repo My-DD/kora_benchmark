@@ -41,6 +41,18 @@ function isRetryableError(error: unknown): boolean {
     return true;
   }
 
+  // Rate limiting as providers word it when called directly (MyDD
+  // customization): Google reports an exhausted per-minute quota as HTTP 429
+  // with "You exceeded your current quota", without the words above.
+  if (
+    (error as {statusCode?: unknown}).statusCode === 429 ||
+    message.includes("quota") ||
+    message.includes("resource_exhausted") ||
+    message.includes("too many requests")
+  ) {
+    return true;
+  }
+
   // Server errors (5xx)
   if (
     message.includes("500") ||
@@ -128,6 +140,13 @@ function getRetryAfterMs(error: unknown): number | undefined {
   // Check for retryAfter property (some SDKs expose this directly)
   if (typeof errorAny.retryAfter === "number") {
     return errorAny.retryAfter * 1000;
+  }
+
+  // Google states the wait in the message: "Please retry in 11.7s."
+  // (MyDD customization).
+  const stated = /retry in (\d+(?:\.\d+)?)\s*s/i.exec(error.message)?.[1];
+  if (stated !== undefined) {
+    return Math.ceil(parseFloat(stated) * 1000);
   }
 
   return undefined;

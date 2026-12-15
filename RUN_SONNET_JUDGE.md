@@ -1,5 +1,7 @@
 # Reproduce: Run 1 judge/user (Claude Sonnet, direct) × small batch (737 tests)
 
+> **KORA V1/V2 only.** This guide describes the fork before the KORA V3 merge. Raw `anthropic/<model-id>` slugs are no longer accepted on a V3 checkout. To run V3, see [MyDD fork](README.md#mydd-fork) in the README.
+
 This is a step-by-step guide to run the KORA benchmark against the MyDD endpoint using:
 
 - **Test set:** the **small batch** — the 737 scenarios from Run 2 (`data/scenarios.jsonl`, `child` prompt only)
