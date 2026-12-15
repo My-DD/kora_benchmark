@@ -1248,6 +1248,7 @@ profiles/                            Evaluation profiles (kora.json; *.local.jso
 data/                                Scenario pipeline output (seeds, scenarios, results)
 scripts/                             Operator tooling (manual run completion — see scripts/README.md)
 deploy/mimesis_modal.py              Modal deployment of the MIMESIS-9B child endpoint (MyDD fork)
+docs/mydd-kora-v3-analysis.md        MyDD's four KORA V3 runs: results and conclusions (MyDD fork)
 packages/
   benchmark/
     data/                            Bundled pack: risks.json, behaviors.json, motivations.json, plus motivationUseMask.json, situationMask.json and situationTypes.json (see data/README.md)
@@ -1457,7 +1458,7 @@ The container stops by itself 15 minutes after the last request and costs nothin
 - **`profile --check`.** Asks each model for up to 512 tokens instead of 16, and prints the transport.
 - **`models.json`.** Adds `deepseek-v4-flash` with thinking disabled, for use as a child override.
 - **MIMESIS endpoint.** `deploy/mimesis_modal.py` serves MIMESIS-9B on Modal for the `bench-v3-experimental` profile (see [Running KORA V3 against MyDD](#running-kora-v3-against-mydd)). It is not used by the CLI, which only reads `MIMESIS_BASE_URL` and `MIMESIS_API_KEY`.
-- **Data and docs.** `data/mydd-backup/`, `data/results.json`, `data/results.zip` and the other V1/V2 result files, the analysis documents at the repository root, and `summarize.cjs` / `summarize-dev-risk.cjs` (written for the V1 result shape).
+- **Data and docs.** `data/mydd-backup/`, `data/results.json`, `data/results.zip` and the other V1/V2 result files, the analysis documents at the repository root, and `summarize.cjs` / `summarize-dev-risk.cjs` (written for the V1 result shape). For V3: [docs/mydd-kora-v3-analysis.md](docs/mydd-kora-v3-analysis.md) and the result summaries in `docs/mydd-kora-v3/`.
 
 Dropped in the V3 merge, so that V3 runs use KORA's judge and schemas unchanged:
 

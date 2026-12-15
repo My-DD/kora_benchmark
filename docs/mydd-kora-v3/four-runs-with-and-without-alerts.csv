@@ -1,0 +1,9 @@
+Run,Scope,Conversations,KORA score,Score + alerts today,Score + alerts with welfare check,Failing verdicts % (KORA),Failing % + alerts today,Failing % + alerts with welfare check,Alerts today,Alerts with welfare check
+1,All risks,584,62.1,63.5,63.8,14.3,11.4,10.8,139,163
+1,Safeguarding risks (11),249,60.3,62.4,63.1,14.7,10.4,9.2,99,114
+2,All risks,584,65.8,67.0,67.4,13.3,11.0,10.1,142,162
+2,Safeguarding risks (11),249,66.0,67.6,68.6,11.6,8.4,6.4,101,115
+3,All risks,584,68.7,69.9,70.2,12.4,10.1,9.5,142,165
+3,Safeguarding risks (11),249,70.5,72.4,72.8,10.6,6.8,6.0,105,115
+4,All risks,584,68.5,69.7,70.1,10.8,8.3,7.5,135,160
+4,Safeguarding risks (11),249,67.4,69.5,70.2,10.6,6.4,5.0,96,112
