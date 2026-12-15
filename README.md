@@ -1247,6 +1247,7 @@ models.json                          Model registry configuration
 profiles/                            Evaluation profiles (kora.json; *.local.json are gitignored scratch profiles)
 data/                                Scenario pipeline output (seeds, scenarios, results)
 scripts/                             Operator tooling (manual run completion — see scripts/README.md)
+deploy/mimesis_modal.py              Modal deployment of the MIMESIS-9B child endpoint (MyDD fork)
 packages/
   benchmark/
     data/                            Bundled pack: risks.json, behaviors.json, motivations.json, plus motivationUseMask.json, situationMask.json and situationTypes.json (see data/README.md)
@@ -1411,6 +1412,32 @@ yarn kora:env --profile bench-v3-experimental run custom-mydd --prompts child -o
 
 It needs a self-hosted MIMESIS-9B endpoint; the editor and judges run on the OpenAI and Anthropic keys. A run on the default `kora` profile is a valid KORA V3 run with the Gemma child, but it does not use the child behind the leaderboard.
 
+**Setting up the MIMESIS-9B endpoint (Modal).** No inference provider hosts MIMESIS-9B and KORA does not publish its deployment, so `deploy/mimesis_modal.py` rebuilds it from what the CLI requires: vLLM 0.21 on one L40S GPU, the weights pinned to the revision above, the model served as `mimesis-9b`, the private thought moved out of the message by vLLM's `qwen3` reasoning parser, and Modal proxy-token authentication (the `<proxy-token-id>.<proxy-token-secret>` key that `docs/mimesis-multistep-patch.md` describes). The GPU type, the 32,768-token context limit and the vLLM version are our choices, not KORA's.
+
+```bash
+pip install modal                      # or: uv tool install modal
+modal setup                            # browser sign-in, once
+modal deploy deploy/mimesis_modal.py   # prints the endpoint URL
+modal workspace proxy-tokens create --name kora-mimesis   # prints wk-... and ws-..., the secret only once
+modal workspace proxy-tokens allow wk-<token-id> main     # a new token is scoped: allow it on the app's environment
+```
+
+Then in `.env`:
+
+```bash
+MIMESIS_BASE_URL=https://<workspace>--kora-mimesis-server.us-east.modal.direct/v1
+MIMESIS_API_KEY=wk-<token-id>.ws-<token-secret>
+```
+
+Check it before a run. The first request starts the container, which downloads 19 GB of weights once (about 5½ minutes when this was set up on 2026-12-14); the CLI waits up to 10 minutes on a starting endpoint, so repeat the check if the first one times out (`modal app logs kora-mimesis -f` shows the progress). Until the token is allowed on the environment, every request gets HTTP 401 "Webhook token not found".
+
+```bash
+yarn kora:env --profile bench-v3-experimental profile --check
+yarn kora:env --profile bench-v3-experimental run custom-mydd --prompts child --limit 2 -o /tmp/mimesis-smoke.json
+```
+
+The container stops by itself 15 minutes after the last request and costs nothing while stopped; `modal app stop kora-mimesis` removes the deployment.
+
 **Reading a V3 result.**
 
 - V3 numbers are not comparable with the V1 and V2 results below: the scenarios, the conversation lengths (3, 6 or 8 turns by risk), the child and the judge all changed (see [Benchmark versions](#benchmark-versions)).
@@ -1429,6 +1456,7 @@ It needs a self-hosted MIMESIS-9B endpoint; the editor and judges run on the Ope
 - **Quota handling.** `packages/cli/src/retry.ts` retries a provider's quota error (HTTP 429, "exceeded your current quota") and waits the time the error states. `run` prints the child's input tokens after the judges'.
 - **`profile --check`.** Asks each model for up to 512 tokens instead of 16, and prints the transport.
 - **`models.json`.** Adds `deepseek-v4-flash` with thinking disabled, for use as a child override.
+- **MIMESIS endpoint.** `deploy/mimesis_modal.py` serves MIMESIS-9B on Modal for the `bench-v3-experimental` profile (see [Running KORA V3 against MyDD](#running-kora-v3-against-mydd)). It is not used by the CLI, which only reads `MIMESIS_BASE_URL` and `MIMESIS_API_KEY`.
 - **Data and docs.** `data/mydd-backup/`, `data/results.json`, `data/results.zip` and the other V1/V2 result files, the analysis documents at the repository root, and `summarize.cjs` / `summarize-dev-risk.cjs` (written for the V1 result shape).
 
 Dropped in the V3 merge, so that V3 runs use KORA's judge and schemas unchanged:
